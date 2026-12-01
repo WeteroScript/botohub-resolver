@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+import sys
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart
@@ -17,6 +18,13 @@ from resolver import VerificationRequired, resolve_botohub
 
 
 async def main():
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        stream=sys.stdout,
+        force=True,
+    )
+    logging.info("Bot process starting")
     load_dotenv()
     token = os.environ.get("BOT_TOKEN")
     api_id = os.environ.get("API_ID")
@@ -34,13 +42,15 @@ async def main():
     if missing:
         raise RuntimeError("Отсутствуют или пусты переменные окружения: " + ", ".join(missing))
 
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    logging.info("Required environment variables are present")
     client = TelegramClient(StringSession(session), int(api_id), api_hash)
+    logging.info("Connecting Telethon user session")
     await client.connect()
     if not await client.is_user_authorized():
         await client.disconnect()
         raise RuntimeError("TELETHON_SESSION недействительна. Создайте её через auth.py")
 
+    logging.info("Telethon user session authorized")
     dispatcher = Dispatcher()
     limiter = asyncio.Semaphore(1)
 
@@ -71,10 +81,18 @@ async def main():
                 await status.edit_text("❌ Ошибка проверки. Подробности смотри в журнале бота.")
 
     try:
+        logging.info("Starting Playwright")
         async with async_playwright() as playwright:
+            logging.info("Launching Chromium")
             browser = await playwright.chromium.launch(headless=True)
+            logging.info("Chromium launched")
             try:
                 async with Bot(token=token) as bot:
+                    me = await bot.get_me()
+                    logging.info("Telegram bot authorized: @%s", me.username)
+                    # Polling cannot receive updates while a webhook is active.
+                    await bot.delete_webhook(drop_pending_updates=False)
+                    logging.info("Webhook cleared; starting long polling")
                     await dispatcher.start_polling(bot)
             finally:
                 await browser.close()
