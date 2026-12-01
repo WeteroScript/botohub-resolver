@@ -11,6 +11,7 @@ from aiogram.types import Message
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 from telethon import TelegramClient
+from telethon.errors import AuthKeyDuplicatedError
 from telethon.sessions import StringSession
 
 from links import parse_botohub_link
@@ -45,8 +46,16 @@ async def main():
     logging.info("Required environment variables are present")
     client = TelegramClient(StringSession(session), int(api_id), api_hash)
     logging.info("Connecting Telethon user session")
-    await client.connect()
-    if not await client.is_user_authorized():
+    try:
+        await client.connect()
+        authorized = await client.is_user_authorized()
+    except AuthKeyDuplicatedError as exc:
+        await client.disconnect()
+        raise RuntimeError(
+            "Telegram аннулировал ключ TELETHON_SESSION из-за повторного использования. "
+            "Остановите другие Telethon-процессы и создайте новую сессию через auth.py."
+        ) from exc
+    if not authorized:
         await client.disconnect()
         raise RuntimeError("TELETHON_SESSION недействительна. Создайте её через auth.py")
 
@@ -70,7 +79,7 @@ async def main():
             await message.answer("Пришли ссылку https://t.me/botohub/app?startapp=...")
             return
         status = await message.answer("🔎 Проверяю ссылку Botohub...")
-        diagnostics = ["✅ Пользовательская сессия Telethon проверена при запуске"]
+        diagnostics = ["✅ Telethon был авторизован при запуске (ключ мог стать недействительным позже)"]
         async with limiter:
             try:
                 destination = await resolve_botohub(
@@ -79,6 +88,14 @@ async def main():
                 outcome = f"✅ Конечная ссылка:\n{destination}"
             except VerificationRequired as exc:
                 outcome = f"🔒 {exc}"
+            except AuthKeyDuplicatedError:
+                diagnostics.append("❌ AuthKeyDuplicatedError: Telegram аннулировал ключ сессии")
+                outcome = (
+                    "🔑 Нужна новая TELETHON_SESSION. Текущий ключ Telegram "
+                    "аннулировал из-за повторного использования. "
+                    "Останови все процессы с этой сессией, создай новую через auth.py "
+                    "и замени её в BotHost. Не публикуй значение сессии."
+                )
             except Exception as exc:
                 logging.error("Botohub resolution failed (%s)", type(exc).__name__)
                 diagnostics.append(f"❌ Сбой: {type(exc).__name__}")
