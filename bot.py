@@ -70,15 +70,22 @@ async def main():
             await message.answer("Пришли ссылку https://t.me/botohub/app?startapp=...")
             return
         status = await message.answer("🔎 Проверяю ссылку Botohub...")
+        diagnostics = ["✅ Пользовательская сессия Telethon проверена при запуске"]
         async with limiter:
             try:
-                destination = await resolve_botohub(client, browser, param)
-                await status.edit_text(f"✅ Конечная ссылка:\n{destination}")
+                destination = await resolve_botohub(
+                    client, browser, param, diagnostics=diagnostics
+                )
+                outcome = f"✅ Конечная ссылка:\n{destination}"
             except VerificationRequired as exc:
-                await status.edit_text(f"🔒 {exc}")
+                outcome = f"🔒 {exc}"
             except Exception as exc:
                 logging.error("Botohub resolution failed (%s)", type(exc).__name__)
-                await status.edit_text("❌ Ошибка проверки. Подробности смотри в журнале бота.")
+                diagnostics.append(f"❌ Сбой: {type(exc).__name__}")
+                outcome = "❌ Не удалось завершить проверку Botohub."
+
+        details = "\n".join(diagnostics)
+        await status.edit_text(f"{outcome}\n\n📋 Диагностика:\n{details}")
 
     try:
         logging.info("Starting Playwright")
