@@ -24,62 +24,124 @@ async def resolve_botohub(
     browser: Browser,
     start_param: str,
     timeout_seconds: int = 45,
+    diagnostics: list[str] | None = None,
 ) -> str:
-    """Read the authenticated Botohub verification response in Chromium.
+    """Read the normal verification response; report safe diagnostics.
 
-    This works without human input *only if* the site's own Turnstile check
-    completes automatically. It does not solve or bypass CAPTCHA challenges.
+    Botohub's signed WebView URL, CAPTCHA tokens and response bodies are never
+    included in diagnostics. No CAPTCHA solving or bypass is attempted.
     """
+    def record(line: str):
+        if diagnostics is not None and len(diagnostics) < 30:
+            diagnostics.append(line)
+
     if not START_PARAM.fullmatch(start_param):
         raise ValueError("Invalid startapp parameter")
 
+    record("🔑 Получаю Mini App через Telethon…")
     bot = await telegram.get_input_entity("botohub")
+    record("✅ Бот @botohub найден")
     app = InputBotAppShortName(bot_id=bot, short_name="app")
     view = await telegram(
         RequestAppWebViewRequest(
             peer=bot, app=app, platform="web", start_param=start_param
         )
     )
+    record("✅ Telegram выдал авторизованный URL Mini App")
 
-    # Never log this URL: its fragment holds signed Telegram user data.
+    # view.url contains signed Telegram user data: never log or send it.
     context = await browser.new_context()
     page = await context.new_page()
     loop = asyncio.get_running_loop()
     result = loop.create_future()
+    seen_request = False
+    seen_page_error = False
+
+    def is_verify_request(request) -> bool:
+        parts = urlsplit(request.url)
+        return (
+            parts.hostname == "go.botohub.me"
+            and parts.path == "/verify-altcha"
+            and request.method == "POST"
+        )
+
+    def on_request(request):
+        nonlocal seen_request
+        if is_verify_request(request) and not seen_request:
+            seen_request = True
+            record("📤 POST /verify-altcha отправлен")
+
+    def on_page_error(_error):
+        nonlocal seen_page_error
+        if not seen_page_error:
+            seen_page_error = True
+            record("⚠️ В браузере произошла ошибка JavaScript (текст скрыт)")
 
     async def inspect_response(response):
+        if not is_verify_request(response.request):
+            return
         try:
-            parts = urlsplit(response.url)
-            if (
-                parts.hostname != "go.botohub.me"
-                or parts.path != "/verify-altcha"
-                or response.request.method != "POST"
-            ):
-                return
             data = await response.json()
             if not isinstance(data, dict):
+                record("⚠️ /verify-altcha: ответ не является JSON-объектом")
                 return
+
             destination = telegram_destination(data.get("redirect"))
-            if destination and not result.done():
-                result.set_result(destination)
-            elif (data.get("error") or data.get("fallback") or data.get("close")) and not result.done():
-                result.set_exception(VerificationRequired("Botohub не подтвердил проверку."))
+            if destination:
+                record("✅ Получен действительный Telegram redirect")
+                if not result.done():
+                    result.set_result(destination)
+            elif data.get("redirect"):
+                record("⚠️ Получен redirect, но это не Telegram-ссылка")
+            elif data.get("error") or data.get("fallback") or data.get("close"):
+                record("⛔ Сервер отклонил проверку или предложил резервный переход")
+                if not result.done():
+                    result.set_exception(
+                        VerificationRequired("Botohub не подтвердил проверку.")
+                    )
+            else:
+                record("ℹ️ /verify-altcha: поле redirect отсутствует")
         except Exception:
-            # Navigations can close a page while its response body is read.
-            pass
+            record("⚠️ Не удалось прочитать ответ /verify-altcha")
 
     def on_response(response):
-        asyncio.create_task(inspect_response(response))
+        if is_verify_request(response.request):
+            record(f"📥 /verify-altcha: HTTP {response.status}")
+            asyncio.create_task(inspect_response(response))
 
+    page.on("request", on_request)
     page.on("response", on_response)
+    page.on("pageerror", on_page_error)
     try:
-        await page.goto(view.url, wait_until="domcontentloaded", timeout=20000)
+        record("🌐 Открываю страницу Botohub в Chromium…")
+        response = await page.goto(
+            view.url, wait_until="domcontentloaded", timeout=20000
+        )
+        if response is not None:
+            record(f"🌐 Страница Botohub: HTTP {response.status}")
+        else:
+            record("🌐 Страница открыта без HTTP-ответа")
+
+        challenge_count = await page.locator(
+            '.cf-turnstile, iframe[src*="challenges.cloudflare.com"]'
+        ).count()
+        record(
+            "🧩 Cloudflare Turnstile обнаружен"
+            if challenge_count
+            else "ℹ️ Элемент Turnstile не обнаружен"
+        )
+
         try:
             return await asyncio.wait_for(result, timeout=timeout_seconds)
         except asyncio.TimeoutError as exc:
+            record(
+                "⏳ Запрос /verify-altcha не отправлялся"
+                if not seen_request
+                else "⏳ Запрос был отправлен, но успешный redirect не получен"
+            )
             raise VerificationRequired(
-                "Botohub не выдал ссылку автоматически. "
-                "Возможно, Cloudflare требует ручной проверки."
+                "Botohub не выдал конечную ссылку за время ожидания. "
+                "Причину смотри в диагностике ниже."
             ) from exc
     finally:
         await context.close()
