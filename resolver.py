@@ -134,6 +134,38 @@ async def resolve_botohub(
         try:
             return await asyncio.wait_for(result, timeout=timeout_seconds)
         except asyncio.TimeoutError as exc:
+            if not seen_request:
+                try:
+                    state = await page.evaluate("""() => ({
+                        telegramData: !!new URLSearchParams(
+                            location.hash.slice(1)
+                        ).get('tgWebAppData'),
+                        handlerReady: typeof window.__trySubmit === 'function',
+                        turnstilePassed: !!window.__tsToken,
+                        errorVisible: (() => {
+                            const e = document.getElementById('error');
+                            return !!e && getComputedStyle(e).display !== 'none';
+                        })()
+                    })""")
+                    record(
+                        "🔐 Данные Telegram Mini App присутствуют"
+                        if state["telegramData"]
+                        else "⚠️ Данные Telegram Mini App в URL отсутствуют"
+                    )
+                    record(
+                        "✅ Обработчик Botohub готов"
+                        if state["handlerReady"]
+                        else "⚠️ Обработчик Botohub не инициализировался"
+                    )
+                    record(
+                        "✅ Turnstile выдал токен браузеру"
+                        if state["turnstilePassed"]
+                        else "❌ Turnstile не выдал токен браузеру"
+                    )
+                    if state["errorVisible"]:
+                        record("⚠️ На странице показано сообщение об ошибке")
+                except Exception:
+                    record("⚠️ Не удалось прочитать состояние браузера")
             record(
                 "⏳ Запрос /verify-altcha не отправлялся"
                 if not seen_request
