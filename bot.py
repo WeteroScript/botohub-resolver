@@ -22,8 +22,17 @@ async def main():
     api_id = os.environ.get("API_ID")
     api_hash = os.environ.get("API_HASH")
     session = os.environ.get("TELETHON_SESSION")
-    if not all((token, api_id, api_hash, session)):
-        raise RuntimeError("Заполните BOT_TOKEN, API_ID, API_HASH и TELETHON_SESSION в окружении")
+    missing = [
+        name for name, value in (
+            ("BOT_TOKEN", token),
+            ("API_ID", api_id),
+            ("API_HASH", api_hash),
+            ("TELETHON_SESSION", session),
+        )
+        if not value
+    ]
+    if missing:
+        raise RuntimeError("Отсутствуют или пусты переменные окружения: " + ", ".join(missing))
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     client = TelegramClient(StringSession(session), int(api_id), api_hash)
